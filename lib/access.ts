@@ -92,6 +92,9 @@ const PUBLIC_PATHS = new Set<string>([
   "/api/auth/reset/complete",
   "/api/health",
   "/api/leads/ingest",
+  // Its read-only counterpart: called from scripts with its own bearer token
+  // (`lib/exportAuth.ts`), checked inside the handler on every request.
+  "/api/leads/export",
   /*
    * The SpiderHunts Monitor desktop application. "Public" here means what it
    * means for `/api/leads/ingest`: exempt from the *cookie* check this proxy

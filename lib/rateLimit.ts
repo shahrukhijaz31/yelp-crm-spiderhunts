@@ -104,6 +104,19 @@ export const LEAD_EXPORT_LIMIT: RateLimitRule = {
 };
 
 /**
+ * GET /api/leads/export — the token API.
+ *
+ * One bucket for the token, since there is one token. 120 a minute lets a
+ * script walk 1,000-row pages of a large table at two a second, and stops a
+ * runaway loop from holding a database connection continuously.
+ */
+export const LEAD_API_EXPORT_LIMIT: RateLimitRule = {
+  action: "lead-api-export",
+  limit: 120,
+  windowSeconds: 60,
+};
+
+/**
  * POST /api/leads/upload — an 8MB CSV parsed and merged inside the request.
  *
  * The expensive one, and the rarest: an import is a deliberate act performed a

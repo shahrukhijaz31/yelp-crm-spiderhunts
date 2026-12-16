@@ -29,8 +29,11 @@ export class IngestAuthError extends Error {
   }
 }
 
-/** Constant-time compare that tolerates unequal lengths. */
-function secretsMatch(a: string, b: string): boolean {
+/**
+ * Constant-time compare that tolerates unequal lengths. Exported for the other
+ * bearer-token route, `GET /api/leads/export` (`lib/exportAuth.ts`).
+ */
+export function secretsMatch(a: string, b: string): boolean {
   const left = Buffer.from(a, "utf8");
   const right = Buffer.from(b, "utf8");
   // timingSafeEqual throws on a length mismatch, and returning early on that

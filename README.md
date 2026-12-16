@@ -517,6 +517,45 @@ rows" that looks like success is how a broken scraper goes unnoticed for a week.
 
 Re-pushing the same folder is safe: the second run inserts nothing.
 
+## Export API — `GET /api/leads/export`
+
+The read side of ingest: pull leads out from a script, a spreadsheet or another
+service. `GET /api/leads` is the worklist's endpoint and needs a signed-in
+browser session; this one needs only a token.
+
+**Auth.** `Authorization: Bearer $EXPORT_TOKEN` — a separate secret from
+`INGEST_TOKEN`, so the scraper cannot read and a reader cannot write. Unset, the
+route returns 503 to everything. Production keeps it in
+`/etc/leadportal/export-token`.
+
+| Param | Values |
+| --- | --- |
+| `source` | `yelp` \| `google`, repeatable; omitted = both |
+| `status` | a call status, repeatable; omitted = all |
+| `since` | ISO date/instant — only leads added at or after it |
+| `format` | `json` (default) \| `csv` |
+| `limit` | JSON only: 1–1000, default 500 |
+| `cursor` | JSON only: `nextCursor` from the previous page |
+
+An unknown value is a 400, never silently ignored.
+
+```bash
+# JSON, paged: follow nextCursor until it is null
+curl -sS "https://leads.spiderhunts-coworkingspace.com/api/leads/export?source=yelp&limit=1000" \
+  -H "Authorization: Bearer $EXPORT_TOKEN"
+# → { "leads": [...], "count": 1000, "nextCursor": "MjAyNi0x..." }
+
+# CSV, every matching lead in one file
+curl -sS "https://leads.spiderhunts-coworkingspace.com/api/leads/export?source=yelp&format=csv" \
+  -H "Authorization: Bearer $EXPORT_TOKEN" -o yelp-leads.csv
+```
+
+JSON rows are the full lead plus `createdAt`, `updatedAt` and `sourceBatch`,
+oldest first. Paging is by keyset on insertion order, so leads the scraper adds
+mid-walk can neither duplicate nor hide a row. The CSV has the same columns, and
+the same formula neutralising, as the Export screen. Rate limited to 120
+requests a minute.
+
 ## Call recordings
 
 Audio of a phone call, attached to a meeting so an admin can listen before

@@ -241,6 +241,19 @@ else
 fi
 INGEST_TOKEN="$(cat "$INGEST_TOKEN_FILE")"
 
+# Shared secret for GET /api/leads/export, the read-only API for pulling leads
+# out from scripts and other services. Separate from the ingest token so the
+# scraper box cannot read the database and a reporting script cannot write to it.
+EXPORT_TOKEN_FILE="${ENV_DIR}/export-token"
+if [[ ! -f "$EXPORT_TOKEN_FILE" ]]; then
+  openssl rand -hex 32 > "$EXPORT_TOKEN_FILE"
+  chmod 600 "$EXPORT_TOKEN_FILE"
+  log "Generated export API token"
+else
+  log "Reusing existing export API token"
+fi
+EXPORT_TOKEN="$(cat "$EXPORT_TOKEN_FILE")"
+
 # Shared secret for POST /api/maintenance/screenshot-retention, which the
 # nightly cron job below calls. Its own file for the same reasons, and generated
 # here rather than typed by hand so that a box which has been provisioned has a
@@ -279,6 +292,8 @@ DATABASE_URL="postgresql://${DB_USER}:${DB_PASS}@localhost:5432/${DB_NAME}?schem
 # route rejects every request rather than accepting anonymous writes, so an
 # empty value here disables scraper ingest — it does not open it up.
 INGEST_TOKEN="${INGEST_TOKEN}"
+# Bearer token for GET /api/leads/export. Unset disables that route (503).
+EXPORT_TOKEN="${EXPORT_TOKEN}"
 # Where uploaded call recordings are written. Outside the release tree, because
 # a deploy replaces the slot directory wholesale — audio kept inside it would
 # be destroyed by the next release and unrecoverable by a rollback. The unit
@@ -328,6 +343,10 @@ else
   if ! grep -q '^INGEST_TOKEN=' "${ENV_DIR}/env"; then
     printf 'INGEST_TOKEN="%s"\n' "$INGEST_TOKEN" >> "${ENV_DIR}/env"
     log "Added INGEST_TOKEN to the existing ${ENV_DIR}/env"
+  fi
+  if ! grep -q '^EXPORT_TOKEN=' "${ENV_DIR}/env"; then
+    printf 'EXPORT_TOKEN="%s"\n' "$EXPORT_TOKEN" >> "${ENV_DIR}/env"
+    log "Added EXPORT_TOKEN to the existing ${ENV_DIR}/env"
   fi
   if ! grep -q '^RECORDINGS_DIR=' "${ENV_DIR}/env"; then
     printf 'RECORDINGS_DIR="%s"\n' "$RECORDINGS_DIR_PATH" >> "${ENV_DIR}/env"
@@ -583,6 +602,10 @@ cat <<EOF
   Scraper ingest token (POST /api/leads/ingest):
     ${INGEST_TOKEN}
     Also in ${INGEST_TOKEN_FILE}. Give it to the scraper as LEAD_PORTAL_TOKEN.
+
+  Export API token (GET /api/leads/export):
+    ${EXPORT_TOKEN}
+    Also in ${EXPORT_TOKEN_FILE}.
 
   Untouched: every other vhost, database, and the firewall.
 

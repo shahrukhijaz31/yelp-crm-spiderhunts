@@ -91,6 +91,88 @@ export async function listLeads(): Promise<Lead[]> {
   return rows.map(toLead);
 }
 
+// --- the token API's read (GET /api/leads/export) ---------------------------
+
+export interface ApiLeadQuery {
+  /** Empty means every source. */
+  sources: LeadSource[];
+  /** Empty means every status. */
+  statuses: CallStatus[];
+  /** Only leads added at or after this instant. */
+  since: Date | null;
+  /** Resume strictly after this (createdAt, id) — see {@link listLeadsForApi}. */
+  after: { createdAt: Date; id: string } | null;
+  /** Null means no limit — the CSV format, which is one file. */
+  limit: number | null;
+}
+
+export interface ApiLead extends Lead {
+  /** ISO instants. */
+  createdAt: string;
+  updatedAt: string;
+  /** Which scraper push or import the row arrived in, when it came from one. */
+  sourceBatch: string | null;
+}
+
+/**
+ * Leads for the external API, in insertion order, paged by **keyset** rather
+ * than offset.
+ *
+ * Insertion order is the one a caller can page through while the scraper keeps
+ * writing: a new lead lands at the end, so it never shifts a row from one page
+ * into the next. `OFFSET` would — every insert ahead of the reader's position
+ * would show it a lead twice — and the worklist's other sort keys (status,
+ * name) change underneath it as agents work. The `id` tiebreak is required for
+ * the same reason it is in {@link listLeads}: a whole import shares one
+ * millisecond of `created_at`.
+ *
+ * Fetches one row past `limit` to learn whether another page exists without a
+ * separate `count(*)`.
+ *
+ * Whole pool, no `LeadScope`: the caller is a token, not a person, and the
+ * token is the administrator's.
+ */
+export async function listLeadsForApi(
+  query: ApiLeadQuery,
+): Promise<{ leads: ApiLead[]; hasMore: boolean }> {
+  const where: Prisma.LeadWhereInput = {
+    ...(query.sources.length > 0 ? { source: { in: query.sources } } : {}),
+    ...(query.statuses.length > 0 ? { status: { in: query.statuses } } : {}),
+    AND: [
+      ...(query.since ? [{ createdAt: { gte: query.since } }] : []),
+      ...(query.after
+        ? [
+            {
+              OR: [
+                { createdAt: { gt: query.after.createdAt } },
+                { createdAt: query.after.createdAt, id: { gt: query.after.id } },
+              ],
+            },
+          ]
+        : []),
+    ],
+  };
+
+  const rows = await prisma.lead.findMany({
+    where,
+    orderBy: [{ createdAt: "asc" }, { id: "asc" }],
+    ...(query.limit === null ? {} : { take: query.limit + 1 }),
+  });
+
+  const hasMore = query.limit !== null && rows.length > query.limit;
+  const page = hasMore ? rows.slice(0, query.limit ?? undefined) : rows;
+
+  return {
+    hasMore,
+    leads: page.map((row) => ({
+      ...toLead(row),
+      createdAt: row.createdAt.toISOString(),
+      updatedAt: row.updatedAt.toISOString(),
+      sourceBatch: row.sourceBatch,
+    })),
+  };
+}
+
 /**
  * The meetings agenda, and nothing else.
  *
