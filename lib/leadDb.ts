@@ -102,8 +102,12 @@ export interface ApiLeadQuery {
   since: Date | null;
   /** Resume strictly after this (createdAt, id) — see {@link listLeadsForApi}. */
   after: { createdAt: Date; id: string } | null;
-  /** Null means no limit — the CSV format, which is one file. */
-  limit: number | null;
+  /**
+   * Rows to return. Always bounded: the CSV format streams by calling this
+   * repeatedly rather than asking for everything — an unbounded read of the
+   * Yelp table ran production out of memory once.
+   */
+  limit: number;
 }
 
 export interface ApiLead extends Lead {
@@ -156,11 +160,11 @@ export async function listLeadsForApi(
   const rows = await prisma.lead.findMany({
     where,
     orderBy: [{ createdAt: "asc" }, { id: "asc" }],
-    ...(query.limit === null ? {} : { take: query.limit + 1 }),
+    take: query.limit + 1,
   });
 
-  const hasMore = query.limit !== null && rows.length > query.limit;
-  const page = hasMore ? rows.slice(0, query.limit ?? undefined) : rows;
+  const hasMore = rows.length > query.limit;
+  const page = hasMore ? rows.slice(0, query.limit) : rows;
 
   return {
     hasMore,

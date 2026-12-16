@@ -29,7 +29,7 @@ import { CALL_STATUSES, LEAD_SOURCES, type CallStatus, type LeadSource } from "@
  *
  * JSON pages by keyset (`listLeadsForApi`): follow `nextCursor` until it is
  * null, and new leads arriving mid-walk can neither duplicate nor hide a row.
- * CSV is the whole matching set in one file, in the same columns — and with
+ * CSV is the whole matching set in one streamed file, in the same columns — and with
  * the same formula neutralising — as the portal's own Export screen.
  */
 
@@ -90,6 +90,71 @@ function readSince(raw: string | null): Date | null {
   return date;
 }
 
+/** Rows per database read while streaming a CSV. */
+const CSV_CHUNK = 2000;
+
+/**
+ * The whole matching set as CSV, **streamed** a chunk at a time.
+ *
+ * Never built in memory. The Yelp table alone is ~140k rows, and the first
+ * version of this route — one `findMany`, one `unparse`, one string — ran the
+ * production process out of its heap and took the portal down. Walking the
+ * same keyset `listLeadsForApi` pages by keeps memory at one chunk however
+ * large the table grows, and starts sending bytes before the last row is read.
+ *
+ * Headers are already sent when a mid-stream read fails, so the status cannot
+ * change to 503; the stream is errored instead, which cuts the connection and
+ * leaves the caller with a truncated download rather than a file that looks
+ * complete.
+ */
+function streamCsv(query: ApiLeadQuery): Response {
+  const encoder = new TextEncoder();
+  let after = query.after;
+  let first = true;
+
+  const body = new ReadableStream<Uint8Array>({
+    async pull(controller) {
+      try {
+        const { leads, hasMore } = await listLeadsForApi({ ...query, after, limit: CSV_CHUNK });
+        if (first || leads.length > 0) {
+          // `unparse` of no rows is "", header included — so an empty result
+          // still gets its header line written by hand.
+          const csv =
+            leads.length === 0
+              ? Papa.unparse([EXPORT_COLUMN_HEADERS])
+              : Papa.unparse(toExportRows(leads), {
+                  columns: EXPORT_COLUMN_HEADERS,
+                  header: first,
+                });
+          // BOM so Excel reads UTF-8 accents; a newline between chunks, since
+          // `unparse` does not end its output with one.
+          controller.enqueue(encoder.encode(`${first ? "\uFEFF" : "\r\n"}${csv}`));
+          first = false;
+        }
+        const last = leads.at(-1);
+        if (!hasMore || !last) {
+          controller.close();
+          return;
+        }
+        after = { createdAt: new Date(last.createdAt), id: last.id };
+      } catch (error) {
+        console.error("GET /api/leads/export (csv) failed mid-stream:", error);
+        controller.error(error);
+      }
+    },
+  });
+
+  const stem = query.sources.length === 1 ? query.sources[0] : "all";
+  const today = new Date().toISOString().slice(0, 10);
+  return new Response(body, {
+    headers: {
+      "Content-Type": "text/csv; charset=utf-8",
+      "Content-Disposition": `attachment; filename="leads-${stem}-${today}.csv"`,
+      "Cache-Control": "no-store",
+    },
+  });
+}
+
 export async function GET(request: Request): Promise<Response> {
   try {
     requireExportToken(request);
@@ -116,7 +181,8 @@ export async function GET(request: Request): Promise<Response> {
       statuses: readClosedSet<CallStatus>(params, "status", CALL_STATUSES),
       since: readSince(params.get("since")),
       after: format === "json" && cursor ? decodeCursor(cursor) : null,
-      limit: format === "json" ? readLimit(params.get("limit")) : null,
+      // CSV ignores it: `streamCsv` reads in its own fixed-size chunks.
+      limit: format === "json" ? readLimit(params.get("limit")) : CSV_CHUNK,
     };
   } catch (error) {
     if (error instanceof BadParam) return bad(error.message);
@@ -126,22 +192,10 @@ export async function GET(request: Request): Promise<Response> {
   const limited = await rateLimitRefusal(LEAD_API_EXPORT_LIMIT, "export-token");
   if (limited) return limited;
 
+  if (format === "csv") return streamCsv(query);
+
   try {
     const { leads, hasMore } = await listLeadsForApi(query);
-
-    if (format === "csv") {
-      const csv = Papa.unparse(toExportRows(leads), { columns: EXPORT_COLUMN_HEADERS });
-      const stem = query.sources.length === 1 ? query.sources[0] : "all";
-      const today = new Date().toISOString().slice(0, 10);
-      return new Response(`﻿${csv}`, {
-        headers: {
-          "Content-Type": "text/csv; charset=utf-8",
-          "Content-Disposition": `attachment; filename="leads-${stem}-${today}.csv"`,
-          "Cache-Control": "no-store",
-        },
-      });
-    }
-
     const last = leads.at(-1);
     return Response.json(
       {
